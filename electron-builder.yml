@@ -1,0 +1,44 @@
+appId: com.allam.textile.erp
+productName: ALLAM Textile ERP
+copyright: Copyright © 2026 ALLAM
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - "!scripts/**"
+  - "!keys/**"
+  - "!tests/**"
+  - "!docs/**"
+  - "!*.lic"
+  - "!data/**"
+asarUnpack:
+  - "**/*.node"
+  - "node_modules/better-sqlite3/**"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  executableName: AllamTextileERP
+  icon: build/icon.ico
+  artifactName: AllamTextileERP-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ALLAM Textile ERP
+  installerLanguages:
+    - ar
+    - en-US
+  language: "1025"
+  unicode: true
+  warningsAsErrors: false
+portable:
+  artifactName: AllamTextileERP-${version}-portable.exe

@@ -1,0 +1,84 @@
+import type Database from 'better-sqlite3'
+import type { AppSettingDto } from '@shared/contracts'
+import { writeAuditLog } from '@main/services/audit'
+
+export function listSettings(sqlite: Database.Database): AppSettingDto[] {
+  const rows = sqlite
+    .prepare(
+      `SELECT key, value, unit, min, max, is_example AS isExample
+       FROM app_settings
+       ORDER BY key ASC`
+    )
+    .all() as Array<{
+    key: string
+    value: string
+    unit: string
+    min: string | null
+    max: string | null
+    isExample: number
+  }>
+
+  return rows.map((r) => ({
+    ...r,
+    isExample: Boolean(r.isExample)
+  }))
+}
+
+export function updateSetting(
+  sqlite: Database.Database,
+  actorUserId: number,
+  key: string,
+  value: string
+): AppSettingDto {
+  const existing = sqlite
+    .prepare(`SELECT key, value, unit, min, max, is_example AS isExample FROM app_settings WHERE key = ?`)
+    .get(key) as
+    | {
+        key: string
+        value: string
+        unit: string
+        min: string | null
+        max: string | null
+        isExample: number
+      }
+    | undefined
+
+  if (!existing) {
+    throw new Error(`الإعداد غير موجود: ${key}`)
+  }
+
+  if (existing.min !== null || existing.max !== null) {
+    const num = Number(value)
+    if (!Number.isFinite(num)) {
+      throw new Error(`القيمة يجب أن تكون رقماً صحيحاً للإعداد ${key}`)
+    }
+    if (existing.min !== null && num < Number(existing.min)) {
+      throw new Error(`القيمة أقل من الحد الأدنى المسموح (${existing.min})`)
+    }
+    if (existing.max !== null && num > Number(existing.max)) {
+      throw new Error(`القيمة تتجاوز الحد الأقصى المسموح (${existing.max})`)
+    }
+  }
+
+  sqlite
+    .prepare(`UPDATE app_settings SET value = ?, is_example = 0 WHERE key = ?`)
+    .run(value, key)
+
+  writeAuditLog(sqlite, {
+    userId: actorUserId,
+    action: 'UPDATE_SETTING',
+    tableName: 'app_settings',
+    recordId: key,
+    oldValue: { value: existing.value },
+    newValue: { value }
+  })
+
+  return {
+    key: existing.key,
+    value,
+    unit: existing.unit,
+    min: existing.min,
+    max: existing.max,
+    isExample: false
+  }
+}

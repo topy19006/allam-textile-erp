@@ -1,0 +1,162 @@
+import { app, BrowserWindow, ipcMain, session } from 'electron'
+import log from 'electron-log'
+import { join } from 'path'
+import { mkdirSync } from 'fs'
+// Inline `is.dev` to avoid @electron-toolkit/utils being bundled inline
+// (which causes "Cannot read isPackaged of undefined" when ELECTRON_RUN_AS_NODE is set)
+const is = { dev: !app.isPackaged }
+import type Database from 'better-sqlite3'
+import { APP_ID, APP_NAME, APP_VERSION } from '@shared/constants'
+import type { AppSessionInfo } from '@shared/contracts'
+import { openDatabase, ensureSchemaAndIndexes } from './db/client'
+import { seedDatabaseIfEmpty } from './db/seed'
+import { runStartupMigrations } from './db/migrations'
+import {
+  createDatabaseBackup,
+  getBackupDirectory,
+  shouldRunDailyBackup
+} from './services/backup'
+import { registerIpcHandlers } from './ipc/handlers'
+
+// Rotating local log file (5 MB max per file)
+log.transports.file.level = 'info'
+log.transports.file.maxSize = 5 * 1024 * 1024
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+}
+
+let mainWindow: BrowserWindow | null = null
+let activeSqlite: Database.Database | null = null
+let activeBackupDir = ''
+let currentSession: AppSessionInfo | null = null
+let isQuitting = false
+
+function createMainWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1366,
+    height: 840,
+    minWidth: 1100,
+    minHeight: 700,
+    title: APP_NAME,
+    frame: false,
+    show: false,
+    backgroundColor: '#f7f9fb',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true
+    }
+  })
+
+  win.on('ready-to-show', () => {
+    win.show()
+  })
+
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    void win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+
+  return win
+}
+
+app.setAppUserModelId(APP_ID)
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  }
+})
+
+process.on('uncaughtException', (err) => {
+  log.error('Uncaught exception:', err)
+})
+
+process.on('unhandledRejection', (reason) => {
+  log.error('Unhandled rejection:', reason)
+})
+
+app.whenReady().then(async () => {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none';"
+        ]
+      }
+    })
+  })
+
+  const userDataDir = app.getPath('userData')
+  const dataDir = join(userDataDir, 'data')
+  const defaultBackupDir = join(userDataDir, 'backups')
+  mkdirSync(dataDir, { recursive: true })
+  mkdirSync(defaultBackupDir, { recursive: true })
+
+  const dbPath = join(dataDir, 'allam.db')
+  const licensePath = join(userDataDir, 'license.lic')
+
+  const { sqlite } = openDatabase(dbPath)
+  activeSqlite = sqlite
+  ensureSchemaAndIndexes(sqlite)
+  seedDatabaseIfEmpty(sqlite)
+
+  activeBackupDir = getBackupDirectory(sqlite, defaultBackupDir)
+  await runStartupMigrations(sqlite, activeBackupDir)
+
+  if (shouldRunDailyBackup(sqlite)) {
+    await createDatabaseBackup(sqlite, activeBackupDir, 'daily')
+  }
+
+  ipcMain.on('window:minimize', () => mainWindow?.minimize())
+  ipcMain.on('window:maximize', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMaximized()) mainWindow.unmaximize()
+    else mainWindow.maximize()
+  })
+  ipcMain.on('window:close', () => mainWindow?.close())
+
+  registerIpcHandlers({
+    sqlite,
+    dbPath,
+    backupDir: defaultBackupDir,
+    licensePath,
+    getMainWindow: () => mainWindow,
+    getSession: () => currentSession,
+    setSession: (s) => {
+      currentSession = s
+    }
+  })
+
+  mainWindow = createMainWindow()
+  log.info(`${APP_NAME} v${APP_VERSION} started. DB: ${dbPath}`)
+})
+
+app.on('before-quit', async (event) => {
+  if (isQuitting || !activeSqlite) return
+  isQuitting = true
+  event.preventDefault()
+  try {
+    const dir = getBackupDirectory(activeSqlite, activeBackupDir)
+    await createDatabaseBackup(activeSqlite, dir, 'shutdown')
+    activeSqlite.pragma('wal_checkpoint(TRUNCATE)')
+    activeSqlite.close()
+  } catch (err) {
+    log.error('Shutdown backup failed:', err)
+  } finally {
+    app.exit(0)
+  }
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})

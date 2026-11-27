@@ -1,0 +1,8 @@
+node_modules/
+out/
+dist/
+release/
+data/
+keys/
+*.lic
+.DS_Store

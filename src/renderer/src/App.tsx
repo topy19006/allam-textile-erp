@@ -1,0 +1,117 @@
+import { HashRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import type { AppSessionInfo, LicenseStatus } from '@shared/contracts'
+import { AppShell } from './components/AppShell'
+import { ToastContainer } from './components/ui/Toast'
+import { DashboardPage } from './features/dashboard/DashboardPage'
+import { ReportsPage } from './features/reports/ReportsPage'
+import { LicenseActivationPage } from './features/license/LicenseActivationPage'
+import { UpdatePage } from './features/updater/UpdatePage'
+import { LoginPage, ForceChangePasswordPage } from './features/auth/LoginPage'
+import { UsersPage } from './features/users/UsersPage'
+import { SettingsPage } from './features/settings/SettingsPage'
+import { CustomersPage } from './features/customers/CustomersPage'
+import { InventoryPage } from './features/inventory/InventoryPage'
+import { ProductionOrdersPage } from './features/production/ProductionOrdersPage'
+import { SewingPage } from './features/sewing/SewingPage'
+import { SilkScreenPage } from './features/silkscreen/SilkScreenPage'
+import { DtfPage } from './features/dtf/DtfPage'
+import { AccountingPage } from './features/accounting/AccountingPage'
+import { HrPage } from './features/hr/HrPage'
+
+export function App() {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: () => window.api.getSession()
+  })
+
+  const licenseQuery = useQuery({
+    queryKey: ['license'],
+    queryFn: () => window.api.getLicenseStatus()
+  })
+
+  function handleSessionUpdate(next: AppSessionInfo | null) {
+    queryClient.setQueryData(['session'], next)
+  }
+
+  async function handleLogout() {
+    await window.api.logout()
+    queryClient.setQueryData(['session'], null)
+  }
+
+  function handleActivated(status: LicenseStatus) {
+    queryClient.setQueryData(['license'], status)
+  }
+
+  if (sessionQuery.isLoading || licenseQuery.isLoading || !licenseQuery.data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-surface text-on-surface">
+        {t('app.loading')}
+      </div>
+    )
+  }
+
+  const license = licenseQuery.data
+  if (!license.allowed) {
+    return (
+      <div className="min-h-screen bg-surface p-space-xl" dir="rtl">
+        <LicenseActivationPage license={license} onActivated={handleActivated} />
+        <ToastContainer />
+      </div>
+    )
+  }
+
+  const session = sessionQuery.data
+  if (!session) {
+    return (
+      <>
+        <LoginPage onSuccess={handleSessionUpdate} />
+        <ToastContainer />
+      </>
+    )
+  }
+
+  if (session.mustChangePassword) {
+    return (
+      <>
+        <ForceChangePasswordPage onChanged={handleSessionUpdate} />
+        <ToastContainer />
+      </>
+    )
+  }
+
+  return (
+    <HashRouter>
+      <AppShell session={session} license={license} onLogout={() => void handleLogout()}>
+        <Routes>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/customers" element={<CustomersPage />} />
+          <Route path="/orders" element={<ProductionOrdersPage />} />
+          <Route path="/silk-screen" element={<SilkScreenPage />} />
+          <Route path="/dtf" element={<DtfPage />} />
+          <Route path="/sewing" element={<SewingPage />} />
+          <Route path="/inventory" element={<InventoryPage />} />
+          <Route path="/accounting" element={<AccountingPage />} />
+          <Route path="/hr" element={<HrPage />} />
+          <Route path="/reports" element={<ReportsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route
+            path="/users"
+            element={session.role === 'admin' ? <UsersPage /> : <Navigate to="/" replace />}
+          />
+          <Route path="/update" element={<UpdatePage role={session.role} />} />
+          <Route
+            path="/license"
+            element={<LicenseActivationPage license={license} onActivated={handleActivated} />}
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </AppShell>
+      <ToastContainer />
+    </HashRouter>
+  )
+}
